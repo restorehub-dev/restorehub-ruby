@@ -1,0 +1,196 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Generates lib/restorehub/generated.rb from openapi/openapi.json.
+# Usage: script/generate [--check]   (--check exits 1 if the output is stale)
+require "json"
+
+ROOT = File.expand_path("..", __dir__)
+SPEC = JSON.parse(File.read(File.join(ROOT, "openapi/openapi.json")))
+OUT = File.join(ROOT, "lib/restorehub/generated.rb")
+HTTP_METHODS = %w[get post put patch delete].freeze
+
+def snake(str)
+  str.gsub(/([a-z\d])([A-Z])/, '\1_\2').gsub(/[^a-zA-Z\d]+/, "_").gsub(/^_|_$/, "").downcase
+end
+
+def camel(str)
+  snake(str).split("_").map(&:capitalize).join
+end
+
+# Readable names that the path rule below can't infer.
+OVERRIDES = {
+  "GET /api/v1/openapi.json" => "openapi_spec",
+  "GET /api/v1/.well-known/jwks.json" => "jwks",
+  "GET /api/oauth2/.well-known/openid-configuration" => "openid_configuration",
+  "GET /api/oauth2/.well-known/jwks.json" => "jwks",
+  "GET /api/oauth2/authorize" => "authorize",
+  "POST /api/oauth2/token" => "token",
+  "GET /api/oauth2/userinfo" => "userinfo",
+  "POST /api/oauth2/revoke" => "revoke",
+  "PUT /api/v1/servers/{id}/verify-variants/reorder" => "reorder_verify_variants",
+  "POST /api/v1/servers/{id}/pull" => "pull",
+  "GET /api/v1/servers/{id}/firewall" => "list",
+  "GET /api/v1/servers/{id}/whitelist" => "list",
+  "GET /api/v1/servers/{id}/backup-schedule" => "get_schedule",
+  "POST /api/v1/servers/{id}/backup-schedule" => "create_schedule",
+  "PUT /api/v1/servers/{id}/backup-schedule/{scheduleId}" => "update_schedule",
+  "DELETE /api/v1/servers/{id}/backup-schedule/{scheduleId}" => "delete_schedule",
+  "POST /api/v1/marketplace/listings/{id}/reviews" => "create_review",
+  "PUT /api/v1/servers/{id}/team/{memberId}" => "update",
+  "DELETE /api/v1/servers/{id}/team/{memberId}" => "delete",
+  "GET /api/v1/servers/{id}/team" => "list",
+  "POST /api/v1/account/transfer" => "transfer",
+  "POST /api/v1/account/discord/unlink" => "unlink_discord",
+  "POST /api/v1/account/discord/relink" => "relink_discord",
+  "POST /api/v1/servers/{id}/members/{memberId}/pull" => "pull_member",
+  "GET /api/v1/pulls/{id}" => "get_pull",
+  "GET /api/v1/api-keys/me" => "me",
+  "GET /api/v1/marketplace/listings/mine" => "list_my_listings",
+  "GET /api/v1/marketplace/payouts/summary" => "payouts_summary",
+  "POST /api/v1/widget/verify-token" => "verify_token",
+  "POST /api/v1/widget/access-token" => "access_token",
+  "POST /api/v1/widget/refresh-token" => "refresh_token",
+  "POST /api/v1/widget/membership" => "membership",
+  "POST /api/v1/account/verified-emails/verify" => "verify_verified_email",
+  "POST /api/v1/templates/from-backup" => "create_from_backup",
+  "POST /api/v1/servers/{id}/domain/verify" => "verify",
+  "GET /api/v1/servers/{id}/widget/domain-connect-url" => "domain_connect_url",
+  "POST /api/v1/servers/{id}/widget/webhook-secret" => "rotate_widget_webhook_secret",
+  "POST /api/v1/servers/{id}/team/invite" => "invite",
+  "POST /api/v1/servers/{id}/team/accept" => "accept",
+  "POST /api/v1/servers/{id}/team/transfer" => "transfer",
+  "POST /api/v1/servers/{id}/apply-template" => "apply",
+  "POST /api/v1/servers/{id}/refresh-discord" => "refresh_discord",
+  "GET /api/v1/servers/{id}/members/{memberId}/reconsent-url" => "reconsent_url",
+  "POST /api/v1/servers/{id}/mass-verify" => "mass_verify",
+  "POST /api/v1/servers/{id}/massdm" => "mass_dm",
+  "GET /api/v1/jobs/{jobId}" => "get_job",
+  "GET /api/v1/servers/{id}/backups/{backupId}/diff" => "diff",
+  "GET /api/v1/ads/analytics" => "analytics",
+  "GET /api/v1/overview" => "overview",
+  "GET /api/v1/servers/{id}/analytics" => "server",
+  "GET /api/v1/discord/guilds" => "guilds",
+  "GET /api/v1/servers/{id}/discord-channels" => "channels",
+  "GET /api/v1/servers/{id}/discord-roles" => "roles",
+  "GET /api/v1/pull/roles" => "pull_roles",
+  "GET /api/v1/pull/target-servers" => "pull_target_servers",
+  "GET /api/v1/bots/{botId}/guilds/{guildId}/roles" => "guild_roles",
+  "GET /api/v1/bots/{botId}/guilds" => "guilds",
+  "GET /api/v1/jobs" => "jobs",
+  "GET /api/v1/audit-log" => "list",
+  "GET /api/v1/servers/{id}/audit-log" => "list_for_server",
+  "POST /api/v1/upload" => "create",
+  "POST /api/v1/billing/subscribe" => "subscribe",
+  "POST /api/v1/billing/cancel" => "cancel",
+  "POST /api/v1/billing/deposit" => "deposit",
+  "POST /api/v1/billing/portal" => "portal",
+  "POST /api/v1/billing/resume" => "resume",
+  "GET /api/v1/billing/subscription" => "subscription",
+  "POST /api/v1/ads/deposit" => "deposit",
+  "GET /api/v1/blacklist" => "list",
+  "POST /api/v1/blacklist" => "create",
+  "DELETE /api/v1/blacklist/{id}" => "delete",
+  "GET /api/v1/servers/{id}/blacklist" => "list_for_server",
+  "POST /api/v1/servers/{id}/blacklist" => "create_for_server",
+  "DELETE /api/v1/servers/{id}/blacklist/{blacklistId}" => "delete_for_server"
+}.freeze
+
+# Default rule: verb + static path segments, minus /api/v1, a leading
+# /servers/{id} and the namespace's own name. Trailing static segment after a
+# path param on POST is an action (e.g. /panels/{panelId}/send -> send).
+# rubocop:disable-next Metrics/AbcSize, Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+def method_name(verb, path, namespace)
+  override = OVERRIDES["#{verb.upcase} #{path}"]
+  return override if override
+
+  segs = path.sub(%r{\A/api/(v1/)?}, "").split("/")
+  segs = segs.drop(2) if segs[0] == "servers" && segs[1] == "{id}" && segs.size > 2
+  ends_param = segs.last.start_with?("{")
+  statics = segs.reject { |s| s.start_with?("{") }.map { |s| snake(s) }
+  if verb == "post" && !ends_param && segs.size > 1 && segs[-2].start_with?("{")
+    action = statics.pop
+    rest = statics.reject { |s| [namespace, namespace.sub(/s\z/, "")].include?(s) }
+    return ([action] + rest.map { |s| s.sub(/s\z/, "") }).join("_")
+  end
+  # Segments followed by a path param name one item: singularize them.
+  named = segs.each_with_index.reject { |s, _| s.start_with?("{") }.map do |s, i|
+    w = snake(s)
+    segs[i + 1]&.start_with?("{") || (verb == "post" && i == segs.size - 1) ? w.sub(/s\z/, "") : w
+  end
+  rest = named.reject { |s| [namespace, namespace.sub(/s\z/, "")].include?(s) }
+  plural = statics.last&.end_with?("s")
+  word = { "get" => ends_param || !plural ? "get" : "list", "post" => "create", "put" => "update",
+           "patch" => "update", "delete" => "delete" }.fetch(verb)
+  ([word] + rest).join("_")
+end
+
+ops = []
+SPEC.fetch("paths").each do |path, item|
+  item.each do |verb, op|
+    next unless HTTP_METHODS.include?(verb)
+
+    namespace = snake(op.fetch("tags").first)
+    ops << {
+      namespace: namespace,
+      name: method_name(verb, path, namespace),
+      verb: verb,
+      path: path,
+      summary: op["summary"].to_s,
+      path_params: path.scan(/\{(\w+)\}/).flatten,
+      query: (op["parameters"] || []).select { |p| p["in"] == "query" }.map { |p| p["name"] },
+      body: op.key?("requestBody"),
+      auth: op["security"] != []
+    }
+  end
+end
+
+dupes = ops.group_by { |o| [o[:namespace], o[:name]] }.select { |_, v| v.size > 1 }
+abort "duplicate method names: #{dupes.keys.inspect}" unless dupes.empty?
+
+def render_op(oper)
+  args = oper[:path_params].map { |p| snake(p) }
+  args << (oper[:body] ? "body = nil" : "query = nil")
+  args << "query: nil" if oper[:body]
+  args << "request_options: nil"
+  path_expr = oper[:path].gsub(/\{(\w+)\}/) { "\#{enc(#{snake(Regexp.last_match(1))})}" }
+  q = oper[:query].empty? ? "" : " Query: #{oper[:query].join(', ')}."
+  call = "request(:#{oper[:verb]}, \"#{path_expr}\", "
+  call += oper[:body] ? "body: body, query: query" : "query: query"
+  call += ", auth: false" unless oper[:auth]
+  call += ", options: request_options)"
+  summary = oper[:summary].gsub(/\s+/, " ")
+  summary = "#{summary[0, 100]}..." if summary.size > 100
+  <<~RUBY.gsub(/^/, "      ")
+    # #{oper[:verb].upcase} #{oper[:path]}
+    # #{summary}#{q}
+    def #{oper[:name]}(#{args.join(', ')})
+      #{call}
+    end
+  RUBY
+end
+
+out = <<~RUBY
+  # frozen_string_literal: true
+
+  # DO NOT EDIT. Generated by script/generate from openapi/openapi.json.
+
+  module Restorehub
+    module Resources
+      OPERATION_COUNT = #{ops.size}
+      NAMESPACES = #{ops.map { |o| o[:namespace] }.uniq.sort.map(&:to_sym).inspect}.freeze
+RUBY
+ops.group_by { |o| o[:namespace] }.sort.each do |ns, list|
+  out << "\n    class #{camel(ns)} < Namespace\n"
+  out << list.map { |oper| render_op(oper) }.join("\n")
+  out << "    end\n"
+end
+out << "  end\nend\n"
+
+if ARGV.include?("--check")
+  abort "lib/restorehub/generated.rb is stale; run script/generate" unless File.read(OUT) == out
+  puts "generated.rb up to date (#{ops.size} operations)"
+else
+  File.write(OUT, out)
+  puts "wrote #{OUT} (#{ops.size} operations)"
+end
