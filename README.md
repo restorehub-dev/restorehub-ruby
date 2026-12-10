@@ -75,12 +75,12 @@ Network failures raise `Restorehub::ConnectionError`.
 ## Retries
 
 429s are retried for every method, honoring `Retry-After` (or `retryAfter`) when it is at most
-`max_retry_wait` seconds (default 60). 5xx and connection errors are retried with exponential
-backoff for GET/PUT/DELETE only, because most writes are not idempotent; set
-`retry_non_idempotent: true` to change that. `max_retries` defaults to 3.
+`max_retry_wait` seconds (default 60). 5xx and connection errors are retried with exponential backoff for GET and HEAD only, never for
+POST, PUT, PATCH or DELETE, since a write may already have been applied (re-fetch state instead).
+`max_retries` defaults to 3.
 
 ```ruby
-Restorehub::Client.new(api_key: "rh_...", max_retries: 5, timeout: 30, retry_non_idempotent: false)
+Restorehub::Client.new(api_key: "rh_...", max_retries: 5, timeout: 30)
 ```
 
 ## Webhooks

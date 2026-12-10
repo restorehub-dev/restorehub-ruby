@@ -9,23 +9,21 @@ module Restorehub
   # client.backups.create(server_id, { ... }), client.members.mass_verify(...).
   class Client
     DEFAULT_BASE_URL = "https://api.restorehub.net"
-    IDEMPOTENT = %i[get head put delete options].freeze
+    # Only reads are retried on 5xx/network errors; writes may have been applied.
+    RETRYABLE_METHODS = %i[get head].freeze
 
     attr_reader :base_url, :max_retries
 
     # api_key:         "rh_..." (defaults to ENV["RESTOREHUB_API_KEY"])
     # max_retries:     retries on 429, 5xx and connection errors (default 3)
-    # retry_non_idempotent: also retry POST/PATCH on 5xx and connection errors.
-    #                  Off by default: most writes are not idempotent (see AGENTS.md).
     # max_retry_wait:  give up instead of sleeping when Retry-After exceeds this (seconds)
     def initialize(api_key: ENV.fetch("RESTOREHUB_API_KEY", nil), base_url: DEFAULT_BASE_URL,
-                   timeout: 60, max_retries: 3, retry_non_idempotent: false, max_retry_wait: 60,
+                   timeout: 60, max_retries: 3, max_retry_wait: 60,
                    sleeper: ->(seconds) { sleep(seconds) })
       @api_key = api_key
       @base_url = base_url.chomp("/")
       @timeout = timeout
       @max_retries = max_retries
-      @retry_non_idempotent = retry_non_idempotent
       @max_retry_wait = max_retry_wait
       @sleeper = sleeper
       @namespaces = {}
@@ -134,7 +132,7 @@ module Restorehub
     end
 
     def retry_connection?(method, attempt)
-      attempt < @max_retries && (IDEMPOTENT.include?(method) || @retry_non_idempotent)
+      attempt < @max_retries && RETRYABLE_METHODS.include?(method)
     end
 
     # nil = don't retry. A 429 was rejected before doing anything, so it is retried
@@ -149,7 +147,7 @@ module Restorehub
         wait = error.retry_after || backoff(attempt)
         wait <= @max_retry_wait ? wait : nil
       when ServerError
-        backoff(attempt) if IDEMPOTENT.include?(method) || @retry_non_idempotent
+        backoff(attempt) if RETRYABLE_METHODS.include?(method)
       end
     end
 

@@ -54,11 +54,29 @@ RSpec.describe Restorehub::Client do
     expect(sleeps).to be_empty
   end
 
-  it "retries POST on 5xx when retry_non_idempotent is set" do
-    c = described_class.new(api_key: "k", retry_non_idempotent: true, sleeper: ->(s) { sleeps << s })
-    stub_responses({ status: 500, body: "{}" }, { body: "{}" })
-    c.backups.create("s1", {})
+  it "does not retry PUT on 503" do
+    stub_responses({ status: 503, body: "{}" })
+    expect { client.servers.update("s1", {}) }.to raise_error(Restorehub::ServerError)
+    expect(sleeps).to be_empty
+  end
+
+  it "retries GET on 503" do
+    stub_responses({ status: 503, body: "{}" }, { body: "{}" })
+    client.servers.get("s1")
     expect(sleeps.size).to eq(1)
+  end
+
+  it "retries POST on 429 with Retry-After" do
+    reqs = stub_responses({ status: 429, body: '{"error":"slow","code":"RATE_LIMITED"}', headers: { "Retry-After" => "1" } },
+                          { status: 201, body: "{}" })
+    client.backups.create("s1", {})
+    expect([sleeps, reqs.size]).to eq([[1.0], 2])
+  end
+
+  it "does not retry DELETE on connection errors" do
+    allow(Net::HTTP).to receive(:start).and_raise(Errno::ECONNRESET)
+    expect { client.servers.delete("s1") }.to raise_error(Restorehub::ConnectionError)
+    expect(sleeps).to be_empty
   end
 
   it "honors Retry-After on 429" do
